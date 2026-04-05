@@ -3,13 +3,21 @@ from decimal import Decimal
 from sqlalchemy import case, func, literal, or_, select
 from sqlalchemy.orm import Session, joinedload
 
-from backend.app.models import Brand, Category, Food, FoodAlias, FoodBarcode, FoodSource, SourceType
+from backend.app.models import Brand, Category, Food, FoodAlias, FoodBarcode, FoodKind, FoodSource, SourceType
 from backend.app.normalizers.text import normalize_text
 
 
 class FoodRepository:
     def __init__(self, db: Session):
         self.db = db
+
+    def _whole_token_match(self, column, normalized: str):
+        return or_(
+            column == normalized,
+            column.like(f'{normalized} %'),
+            column.like(f'% {normalized} %'),
+            column.like(f'% {normalized}'),
+        )
 
     def _base_food_query(self):
         return (
@@ -26,7 +34,7 @@ class FoodRepository:
 
     def list_foods(self, page: int, limit: int) -> tuple[list[Food], int]:
         total = self.db.scalar(select(func.count()).select_from(Food).where(Food.active.is_(True))) or 0
-        stmt = self._base_food_query().order_by(Food.name.asc()).offset((page - 1) * limit).limit(limit)
+        stmt = self._base_food_query().order_by(Food.source_priority.desc(), Food.name.asc()).offset((page - 1) * limit).limit(limit)
         return list(self.db.scalars(stmt).unique()), total
 
     def get_by_id(self, food_id: int) -> Food | None:
@@ -43,45 +51,81 @@ class FoodRepository:
         stmt = self._base_food_query().join(FoodBarcode).where(FoodBarcode.barcode == barcode)
         return self.db.scalar(stmt)
 
-    def search(self, query: str, page: int, limit: int) -> tuple[list[Food], int]:
+    def search(
+        self,
+        query: str,
+        page: int,
+        limit: int,
+        *,
+        include_source_types: set[SourceType] | None = None,
+        exclude_source_types: set[SourceType] | None = None,
+    ) -> tuple[list[Food], int]:
         normalized = normalize_text(query)
         if not normalized:
             return [], 0
-        alias_similarity = func.coalesce(func.max(func.similarity(FoodAlias.normalized_alias, normalized)), 0)
-        name_similarity = func.coalesce(func.similarity(Food.normalized_name, normalized), 0)
-        relevance = func.greatest(
-            name_similarity,
-            alias_similarity,
-            case((Food.normalized_name.like(f'{normalized}%'), 1.2), else_=literal(0.0)),
-        )
-        count_stmt = (
-            select(func.count(func.distinct(Food.id)))
+        short_single_token = ' ' not in normalized and len(normalized) <= 4
+        allow_phrase_contains = ' ' in normalized or len(normalized) >= 5
+        similarity_threshold = 0.5 if short_single_token else 0.32 if len(normalized) <= 7 else 0.24
+
+        exact_name_match = Food.normalized_name == normalized
+        exact_alias_match = FoodAlias.normalized_alias == normalized
+        whole_name_match = self._whole_token_match(Food.normalized_name, normalized)
+        whole_alias_match = self._whole_token_match(FoodAlias.normalized_alias, normalized)
+        name_similarity_score = func.similarity(Food.normalized_name, normalized)
+        alias_similarity_score = func.similarity(FoodAlias.normalized_alias, normalized)
+
+        match_clauses = [
+            whole_name_match,
+            whole_alias_match,
+            name_similarity_score > similarity_threshold,
+            alias_similarity_score > similarity_threshold,
+        ]
+        if allow_phrase_contains:
+            match_clauses.extend(
+                [
+                    Food.normalized_name.like(f'%{normalized}%'),
+                    FoodAlias.normalized_alias.like(f'%{normalized}%'),
+                ]
+            )
+
+        name_exact = func.max(case((exact_name_match, 4.0), else_=literal(0.0)))
+        alias_exact = func.max(case((exact_alias_match, 3.8), else_=literal(0.0)))
+        name_whole = func.max(case((whole_name_match, 3.1), else_=literal(0.0)))
+        alias_whole = func.max(case((whole_alias_match, 2.9), else_=literal(0.0)))
+        if allow_phrase_contains:
+            name_phrase = func.max(case((Food.normalized_name.like(f'%{normalized}%'), 1.8), else_=literal(0.0)))
+            alias_phrase = func.max(case((FoodAlias.normalized_alias.like(f'%{normalized}%'), 1.6), else_=literal(0.0)))
+        else:
+            name_phrase = literal(0.0)
+            alias_phrase = literal(0.0)
+        name_similarity = func.max(case((name_similarity_score > similarity_threshold, name_similarity_score), else_=literal(0.0)))
+        alias_similarity = func.max(case((alias_similarity_score > similarity_threshold, alias_similarity_score), else_=literal(0.0)))
+        relevance = func.greatest(name_exact, alias_exact, name_whole, alias_whole, name_phrase, alias_phrase, name_similarity, alias_similarity)
+
+        conditions = [Food.active.is_(True), or_(*match_clauses)]
+        if include_source_types:
+            conditions.append(Food.source_type.in_(tuple(include_source_types)))
+        if exclude_source_types:
+            conditions.append(Food.source_type.notin_(tuple(exclude_source_types)))
+
+        search_subquery = (
+            select(Food.id.label('food_id'), relevance.label('relevance'))
             .select_from(Food)
             .outerjoin(FoodAlias)
-            .where(
-                Food.active.is_(True),
-                or_(
-                    Food.normalized_name.like(f'%{normalized}%'),
-                    FoodAlias.normalized_alias.like(f'%{normalized}%'),
-                    func.similarity(Food.normalized_name, normalized) > 0.2,
-                    func.similarity(FoodAlias.normalized_alias, normalized) > 0.2,
-                ),
-            )
+            .where(*conditions)
+            .group_by(Food.id)
+            .subquery()
         )
-        total = self.db.scalar(count_stmt) or 0
+        total = self.db.scalar(select(func.count()).select_from(search_subquery)) or 0
         stmt = (
             self._base_food_query()
-            .outerjoin(FoodAlias)
-            .where(
-                or_(
-                    Food.normalized_name.like(f'%{normalized}%'),
-                    FoodAlias.normalized_alias.like(f'%{normalized}%'),
-                    func.similarity(Food.normalized_name, normalized) > 0.2,
-                    func.similarity(FoodAlias.normalized_alias, normalized) > 0.2,
-                )
+            .join(search_subquery, Food.id == search_subquery.c.food_id)
+            .order_by(
+                search_subquery.c.relevance.desc(),
+                Food.source_priority.desc(),
+                Food.confidence_score.desc().nullslast(),
+                Food.name.asc(),
             )
-            .group_by(Food.id)
-            .order_by(relevance.desc(), Food.name.asc())
             .offset((page - 1) * limit)
             .limit(limit)
         )
@@ -101,6 +145,7 @@ class FoodRepository:
             )
             .order_by(
                 case((Food.normalized_name.like(f'{normalized}%'), 0), else_=1),
+                Food.source_priority.desc(),
                 Food.name.asc(),
             )
             .limit(limit)
@@ -124,6 +169,7 @@ class FoodRepository:
         brand: str | None = None,
         is_generic: bool | None = None,
         is_branded: bool | None = None,
+        food_kind: FoodKind | None = None,
     ) -> tuple[list[Food], int]:
         conditions = [Food.active.is_(True)]
         if min_calories is not None:
@@ -146,13 +192,15 @@ class FoodRepository:
             conditions.append(Food.is_generic.is_(is_generic))
         if is_branded is not None:
             conditions.append(Food.is_branded.is_(is_branded))
+        if food_kind is not None:
+            conditions.append(Food.food_kind == food_kind)
         stmt = self._base_food_query().outerjoin(Brand).outerjoin(Category).where(*conditions)
         if category:
             stmt = stmt.where(Category.normalized_name == normalize_text(category))
         if brand:
             stmt = stmt.where(Brand.normalized_name == normalize_text(brand))
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-        stmt = stmt.order_by(Food.name.asc()).offset((page - 1) * limit).limit(limit)
+        stmt = stmt.order_by(Food.source_priority.desc(), Food.name.asc()).offset((page - 1) * limit).limit(limit)
         foods = list(self.db.scalars(stmt).unique())
         return foods, total
 

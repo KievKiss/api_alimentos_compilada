@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.responses import success_response
 from backend.app.db.session import get_db
-from backend.app.models import SourceType
+from backend.app.models import FoodKind, SourceType
 from backend.app.schemas.foods import FoodFilters
 from backend.app.schemas.serializers import serialize_food, serialize_foods
 from backend.app.services.food_service import FoodService
@@ -57,9 +57,26 @@ def filter_foods(
     brand: str | None = None,
     is_generic: bool | None = None,
     is_branded: bool | None = None,
+    food_kind: FoodKind | None = None,
     db: Session = Depends(get_db),
 ):
-    filters = FoodFilters(page=page, limit=limit, min_calories=min_calories, max_calories=max_calories, min_protein=min_protein, max_protein=max_protein, min_carbs=min_carbs, max_carbs=max_carbs, min_fat=min_fat, max_fat=max_fat, category=category, brand=brand, is_generic=is_generic, is_branded=is_branded)
+    filters = FoodFilters(
+        page=page,
+        limit=limit,
+        min_calories=min_calories,
+        max_calories=max_calories,
+        min_protein=min_protein,
+        max_protein=max_protein,
+        min_carbs=min_carbs,
+        max_carbs=max_carbs,
+        min_fat=min_fat,
+        max_fat=max_fat,
+        category=category,
+        brand=brand,
+        is_generic=is_generic,
+        is_branded=is_branded,
+        food_kind=food_kind,
+    )
     foods, meta = FoodService(db).filters(filters)
     return success_response(serialize_foods(foods), meta)
 

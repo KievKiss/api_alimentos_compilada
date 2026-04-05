@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     )
     usda_base_url: str = Field(default='https://api.nal.usda.gov/fdc/v1', alias='USDA_BASE_URL')
     usda_api_key: str = Field(default='', alias='USDA_API_KEY')
+    tbca_base_url: str = Field(default='https://www.tbca.net.br', alias='TBCA_BASE_URL')
+    taco_pdf_url: str = Field(default='https://nepa.unicamp.br/publicacoes/tabela-taco-pdf/', alias='TACO_PDF_URL')
     allow_public_fallback: bool = Field(default=False, alias='ALLOW_PUBLIC_FALLBACK')
     store_raw_payload: bool = Field(default=True, alias='STORE_RAW_PAYLOAD')
     default_language: str = Field(default='pt-BR', alias='DEFAULT_LANGUAGE')

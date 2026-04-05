@@ -9,6 +9,10 @@ from backend.app.schemas.imports import (
     OpenFoodFactsBatchImportRequest,
     OpenFoodFactsImportRequest,
     SyncRequest,
+    TACOBatchImportRequest,
+    TACOImportRequest,
+    TBCABatchImportRequest,
+    TBCAImportRequest,
     USDABatchImportRequest,
     USDAImportRequest,
 )
@@ -27,6 +31,30 @@ def import_open_food_facts(payload: OpenFoodFactsImportRequest, db: Session = De
 @router.post('/import/open-food-facts/batch')
 def import_open_food_facts_batch(payload: OpenFoodFactsBatchImportRequest, db: Session = Depends(get_db)):
     job, foods = ImportService(db).import_open_food_facts_batch(payload)
+    return success_response(serialize_foods(foods), {'jobId': job.id, 'status': job.status.value})
+
+
+@router.post('/import/tbca')
+def import_tbca(payload: TBCAImportRequest, db: Session = Depends(get_db)):
+    job, foods = ImportService(db).import_tbca(payload)
+    return success_response(serialize_foods(foods), {'jobId': job.id, 'status': job.status.value})
+
+
+@router.post('/import/tbca/batch')
+def import_tbca_batch(payload: TBCABatchImportRequest, db: Session = Depends(get_db)):
+    job, foods = ImportService(db).import_tbca_batch(payload)
+    return success_response(serialize_foods(foods), {'jobId': job.id, 'status': job.status.value})
+
+
+@router.post('/import/taco')
+def import_taco(payload: TACOImportRequest, db: Session = Depends(get_db)):
+    job, foods = ImportService(db).import_taco(payload)
+    return success_response(serialize_foods(foods), {'jobId': job.id, 'status': job.status.value})
+
+
+@router.post('/import/taco/batch')
+def import_taco_batch(payload: TACOBatchImportRequest, db: Session = Depends(get_db)):
+    job, foods = ImportService(db).import_taco_batch(payload)
     return success_response(serialize_foods(foods), {'jobId': job.id, 'status': job.status.value})
 
 
@@ -76,6 +104,18 @@ def fetch_open_food_facts_barcode(code: str, db: Session = Depends(get_db)):
 @router.post('/fetch/open-food-facts/search')
 def fetch_open_food_facts_search(payload: OpenFoodFactsImportRequest, db: Session = Depends(get_db)):
     foods = ImportService(db).search_open_food_facts_and_persist(payload.query or '', page=payload.page, page_size=payload.page_size)
+    return success_response(serialize_foods(foods))
+
+
+@router.post('/fetch/tbca/search')
+def fetch_tbca_search(payload: TBCAImportRequest, db: Session = Depends(get_db)):
+    _, foods = ImportService(db).import_tbca(payload)
+    return success_response(serialize_foods(foods))
+
+
+@router.post('/fetch/taco/search')
+def fetch_taco_search(payload: TACOImportRequest, db: Session = Depends(get_db)):
+    _, foods = ImportService(db).import_taco(payload)
     return success_response(serialize_foods(foods))
 
 

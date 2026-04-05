@@ -21,8 +21,17 @@ from backend.app.db.session import Base
 
 class SourceType(str, enum.Enum):
     manual = 'manual'
+    tbca = 'tbca'
+    taco = 'taco'
     open_food_facts = 'open_food_facts'
     usda = 'usda'
+
+
+class FoodKind(str, enum.Enum):
+    generic = 'generic'
+    culinary_preparation = 'culinary_preparation'
+    industrialized = 'industrialized'
+    manual = 'manual'
 
 
 class ImportJobStatus(str, enum.Enum):
@@ -88,12 +97,19 @@ class Food(TimestampMixin, Base):
     external_id: Mapped[str | None] = mapped_column(String(100), index=True)
     source_id: Mapped[str | None] = mapped_column(String(100))
     source_type: Mapped[SourceType] = mapped_column(Enum(SourceType, native_enum=False), nullable=False, index=True)
+    source_name: Mapped[str] = mapped_column(String(100), nullable=False, default='MANUAL')
+    source_priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0, index=True)
+    confidence_score: Mapped[float | None] = mapped_column(Numeric(5, 4))
+    food_kind: Mapped[FoodKind] = mapped_column(
+        Enum(FoodKind, native_enum=False), nullable=False, default=FoodKind.generic, index=True
+    )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     normalized_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     brand_id: Mapped[int | None] = mapped_column(ForeignKey('brands.id', ondelete='SET NULL'))
     category_id: Mapped[int | None] = mapped_column(ForeignKey('categories.id', ondelete='SET NULL'))
     subcategory: Mapped[str | None] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(Text)
+    serving_description: Mapped[str | None] = mapped_column(String(255))
     serving_size: Mapped[float | None] = mapped_column(Numeric(10, 2))
     serving_unit: Mapped[str | None] = mapped_column(String(50))
     calories: Mapped[float | None] = mapped_column(Numeric(10, 2))
@@ -158,7 +174,11 @@ class FoodSource(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     food_id: Mapped[int] = mapped_column(ForeignKey('foods.id', ondelete='CASCADE'), nullable=False)
     source_type: Mapped[SourceType] = mapped_column(Enum(SourceType, native_enum=False), nullable=False)
+    source_name: Mapped[str] = mapped_column(String(100), nullable=False)
     external_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    source_priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    confidence_score: Mapped[float | None] = mapped_column(Numeric(5, 4))
+    source_metadata: Mapped[dict | None] = mapped_column(JSON)
     raw_payload: Mapped[dict | None] = mapped_column(JSON)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

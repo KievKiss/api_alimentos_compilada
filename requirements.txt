@@ -8,6 +8,7 @@ python-jose[cryptography]==3.5.0
 passlib[bcrypt]==1.7.4
 httpx==0.28.1
 rapidfuzz==3.14.1
+pypdf==5.4.0
 python-dotenv==1.1.1
 email-validator==2.2.0
 python-multipart==0.0.20

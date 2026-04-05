@@ -2,7 +2,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from backend.app.models import SourceType
+from backend.app.models import FoodKind, SourceType
 from backend.app.schemas.common import ORMModel
 
 
@@ -37,7 +37,11 @@ class FoodAliasRead(ORMModel):
 class FoodSourceRead(ORMModel):
     id: int
     source_type: SourceType
+    source_name: str
     external_id: str
+    source_priority: int
+    confidence_score: float | None = None
+    source_metadata: dict | None = None
     imported_at: datetime
     updated_at: datetime
 
@@ -47,10 +51,15 @@ class FoodRead(ORMModel):
     external_id: str | None = None
     source_id: str | None = None
     source_type: SourceType
+    source_name: str
+    source_priority: int
+    confidence_score: float | None = None
+    food_kind: FoodKind
     name: str
     normalized_name: str
     subcategory: str | None = None
     description: str | None = None
+    serving_description: str | None = None
     serving_size: float | None = None
     serving_unit: str | None = None
     calories: float | None = None
@@ -84,6 +93,7 @@ class FoodCreate(BaseModel):
     category_name: str | None = Field(default=None, max_length=255)
     subcategory: str | None = Field(default=None, max_length=255)
     description: str | None = None
+    serving_description: str | None = Field(default=None, max_length=255)
     serving_size: float | None = None
     serving_unit: str | None = Field(default=None, max_length=50)
     calories: float | None = None
@@ -101,6 +111,7 @@ class FoodCreate(BaseModel):
     potassium: float | None = None
     is_generic: bool = True
     is_branded: bool = False
+    food_kind: FoodKind | None = None
     language: str = 'pt-BR'
     country: str | None = None
     aliases: list[str] = []
@@ -113,6 +124,7 @@ class FoodUpdate(BaseModel):
     category_name: str | None = Field(default=None, max_length=255)
     subcategory: str | None = Field(default=None, max_length=255)
     description: str | None = None
+    serving_description: str | None = Field(default=None, max_length=255)
     serving_size: float | None = None
     serving_unit: str | None = Field(default=None, max_length=50)
     calories: float | None = None
@@ -130,6 +142,7 @@ class FoodUpdate(BaseModel):
     potassium: float | None = None
     is_generic: bool | None = None
     is_branded: bool | None = None
+    food_kind: FoodKind | None = None
     language: str | None = None
     country: str | None = None
     active: bool | None = None
@@ -159,3 +172,4 @@ class FoodFilters(BaseModel):
     brand: str | None = None
     is_generic: bool | None = None
     is_branded: bool | None = None
+    food_kind: FoodKind | None = None

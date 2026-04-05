@@ -1,4 +1,6 @@
 from backend.app.connectors.open_food_facts import OpenFoodFactsConnector
+from backend.app.connectors.taco import TACOConnector
+from backend.app.connectors.tbca import TBCAConnector
 from backend.app.connectors.usda import USDAConnector
 from backend.app.core.exceptions import AppException
 from backend.app.models import ImportJob, ImportJobStatus, SourceType
@@ -7,6 +9,10 @@ from backend.app.schemas.imports import (
     OpenFoodFactsBatchImportRequest,
     OpenFoodFactsImportRequest,
     SyncRequest,
+    TACOBatchImportRequest,
+    TACOImportRequest,
+    TBCABatchImportRequest,
+    TBCAImportRequest,
     USDABatchImportRequest,
     USDAImportRequest,
 )
@@ -19,6 +25,8 @@ class ImportService:
         self.ingestion_service = IngestionService(db)
         self.jobs = ImportJobRepository(db)
         self.off_connector = OpenFoodFactsConnector()
+        self.tbca_connector = TBCAConnector()
+        self.taco_connector = TACOConnector()
 
     def _start_job(self, source_type: SourceType, operation: str, payload: dict, retry_of_job_id: int | None = None) -> ImportJob:
         request_payload = {'operation': operation, 'payload': payload}
@@ -33,9 +41,13 @@ class ImportService:
         return self.jobs.finish(job, status=status, logs='\n'.join(log_lines))
 
     def _fail_job(self, job: ImportJob, exc: Exception, log_lines: list[str]) -> ImportJob:
-        job.total_failed += 1
+        self.db.rollback()
+        fresh_job = self.jobs.get(job.id)
+        if not fresh_job:
+            raise exc
+        fresh_job.total_failed += 1
         log_lines.append(f'Fatal error: {exc}')
-        return self.jobs.finish(job, status=ImportJobStatus.failed, logs='\n'.join(log_lines))
+        return self.jobs.finish(fresh_job, status=ImportJobStatus.failed, logs='\n'.join(log_lines))
 
     def _persist_items(self, job: ImportJob, items: list, log_lines: list[str], context: str) -> list:
         results = []
@@ -126,6 +138,84 @@ class ImportService:
         _, results = self.import_open_food_facts(payload)
         return results
 
+    def import_tbca(self, payload: TBCAImportRequest, retry_of_job_id: int | None = None):
+        job = self._start_job(SourceType.tbca, 'import_tbca', payload.model_dump(), retry_of_job_id)
+        log_lines = ['TBCA import started.']
+        try:
+            items = self.tbca_connector.search(payload.query, page_size=payload.page_size, store_payload=payload.store_payload)
+            if not items:
+                job.total_skipped += 1
+                log_lines.append(f'query={payload.query}: no result found')
+                results = []
+            else:
+                results = self._persist_items(job, items, log_lines, 'tbca')
+            self._complete_job(job, log_lines)
+            return job, results
+        except Exception as exc:
+            self._fail_job(job, exc, log_lines)
+            raise
+
+    def import_tbca_batch(self, payload: TBCABatchImportRequest, retry_of_job_id: int | None = None):
+        job = self._start_job(SourceType.tbca, 'import_tbca_batch', payload.model_dump(), retry_of_job_id)
+        log_lines = ['TBCA batch import started.']
+        results = []
+        try:
+            for query in payload.queries:
+                try:
+                    items = self.tbca_connector.search(query, page_size=payload.page_size, store_payload=payload.store_payload)
+                    if items:
+                        results.extend(self._persist_items(job, items, log_lines, f'query={query}'))
+                    else:
+                        job.total_skipped += 1
+                        log_lines.append(f'query={query}: no result found')
+                except Exception as exc:
+                    job.total_failed += 1
+                    log_lines.append(f'query={query}: failed - {exc}')
+            self._complete_job(job, log_lines)
+            return job, results
+        except Exception as exc:
+            self._fail_job(job, exc, log_lines)
+            raise
+
+    def import_taco(self, payload: TACOImportRequest, retry_of_job_id: int | None = None):
+        job = self._start_job(SourceType.taco, 'import_taco', payload.model_dump(), retry_of_job_id)
+        log_lines = ['TACO import started.']
+        try:
+            items = self.taco_connector.search(payload.query, page_size=payload.page_size, store_payload=payload.store_payload)
+            if not items:
+                job.total_skipped += 1
+                log_lines.append(f'query={payload.query}: no result found')
+                results = []
+            else:
+                results = self._persist_items(job, items, log_lines, 'taco')
+            self._complete_job(job, log_lines)
+            return job, results
+        except Exception as exc:
+            self._fail_job(job, exc, log_lines)
+            raise
+
+    def import_taco_batch(self, payload: TACOBatchImportRequest, retry_of_job_id: int | None = None):
+        job = self._start_job(SourceType.taco, 'import_taco_batch', payload.model_dump(), retry_of_job_id)
+        log_lines = ['TACO batch import started.']
+        results = []
+        try:
+            for query in payload.queries:
+                try:
+                    items = self.taco_connector.search(query, page_size=payload.page_size, store_payload=payload.store_payload)
+                    if items:
+                        results.extend(self._persist_items(job, items, log_lines, f'query={query}'))
+                    else:
+                        job.total_skipped += 1
+                        log_lines.append(f'query={query}: no result found')
+                except Exception as exc:
+                    job.total_failed += 1
+                    log_lines.append(f'query={query}: failed - {exc}')
+            self._complete_job(job, log_lines)
+            return job, results
+        except Exception as exc:
+            self._fail_job(job, exc, log_lines)
+            raise
+
     def import_usda(self, payload: USDAImportRequest, retry_of_job_id: int | None = None):
         job = self._start_job(SourceType.usda, 'import_usda', payload.model_dump(), retry_of_job_id)
         log_lines = ['USDA import started.']
@@ -137,6 +227,8 @@ class ImportService:
                 page_size=payload.page_size,
                 data_type=payload.data_type,
                 store_payload=payload.store_payload,
+                alias_hints=payload.alias_hints,
+                localized_name=payload.localized_name,
             )
             if not items:
                 job.total_skipped += 1
@@ -191,6 +283,14 @@ class ImportService:
             return self.import_open_food_facts(OpenFoodFactsImportRequest(**payload), retry_of_job_id=job_id)
         if operation == 'import_open_food_facts_batch':
             return self.import_open_food_facts_batch(OpenFoodFactsBatchImportRequest(**payload), retry_of_job_id=job_id)
+        if operation == 'import_tbca':
+            return self.import_tbca(TBCAImportRequest(**payload), retry_of_job_id=job_id)
+        if operation == 'import_tbca_batch':
+            return self.import_tbca_batch(TBCABatchImportRequest(**payload), retry_of_job_id=job_id)
+        if operation == 'import_taco':
+            return self.import_taco(TACOImportRequest(**payload), retry_of_job_id=job_id)
+        if operation == 'import_taco_batch':
+            return self.import_taco_batch(TACOBatchImportRequest(**payload), retry_of_job_id=job_id)
         if operation == 'import_usda':
             return self.import_usda(USDAImportRequest(**payload), retry_of_job_id=job_id)
         if operation == 'import_usda_batch':
@@ -208,7 +308,12 @@ class ImportService:
         return retried
 
     def sync(self, payload: SyncRequest):
-        synced = {'open_food_facts': 0, 'usda': 0}
+        synced = {'tbca': 0, 'taco': 0, 'open_food_facts': 0, 'usda': 0}
+        if payload.brazilian_query:
+            _, tbca_results = self.import_tbca(TBCAImportRequest(query=payload.brazilian_query, page_size=payload.tbca_page_size))
+            synced['tbca'] = len(tbca_results)
+            _, taco_results = self.import_taco(TACOImportRequest(query=payload.brazilian_query, page_size=payload.taco_page_size))
+            synced['taco'] = len(taco_results)
         if payload.open_food_facts_query:
             _, off_results = self.import_open_food_facts(
                 OpenFoodFactsImportRequest(query=payload.open_food_facts_query, page=1, page_size=payload.off_page_size)

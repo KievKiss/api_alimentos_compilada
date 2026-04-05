@@ -8,6 +8,8 @@ from backend.app.models import SourceType
 from backend.app.normalizers.nutrition import normalize_unit, to_decimal
 from backend.app.normalizers.text import build_aliases
 from backend.app.schemas.ingestion import FoodIngestionPayload, IngestionBarcode
+from backend.app.services.food_classifier import classify_food_kind
+from backend.app.services.source_profiles import get_source_profile
 
 SERVING_PATTERN = re.compile(r'(?P<amount>[0-9]+(?:[\.,][0-9]+)?)\s*(?P<unit>[a-zA-Z]+)')
 
@@ -15,6 +17,7 @@ SERVING_PATTERN = re.compile(r'(?P<amount>[0-9]+(?:[\.,][0-9]+)?)\s*(?P<unit>[a-
 class OpenFoodFactsConnector:
     def __init__(self) -> None:
         self.settings = get_settings()
+        self.profile = get_source_profile(SourceType.open_food_facts)
         self.headers = {'User-Agent': self.settings.open_food_facts_user_agent}
 
     def fetch_by_barcode(self, barcode: str, *, store_payload: bool = True) -> FoodIngestionPayload | None:
@@ -58,15 +61,21 @@ class OpenFoodFactsConnector:
         category_name = str(product['categories_tags'][-1]).replace('en:', '').replace('-', ' ').strip() if product.get('categories_tags') else None
         country = str(product['countries_tags'][0]).replace('en:', '').upper() if product.get('countries_tags') else None
         barcodes = [IngestionBarcode(barcode=str(barcode), is_primary=True)] if barcode else []
+        food_kind = classify_food_kind(name, is_branded=True, category_name=category_name)
         return FoodIngestionPayload(
             external_id=str(product.get('id') or barcode or name),
             source_id=str(product.get('_id') or barcode or product.get('id') or name),
             source_type=SourceType.open_food_facts,
+            source_name=self.profile.source_name,
+            source_priority=self.profile.priority,
+            confidence_score=self.profile.confidence_score,
+            food_kind=food_kind,
             name=name,
             brand_name=brand_name,
             category_name=category_name,
             subcategory=product.get('pnns_groups_2'),
             description=product.get('generic_name') or product.get('ingredients_text'),
+            serving_description=product.get('serving_size') or '100 g / ml',
             serving_size=serving_size,
             serving_unit=serving_unit,
             calories=to_decimal(nutriments.get('energy-kcal_serving') or nutriments.get('energy-kcal_100g')),
@@ -88,6 +97,11 @@ class OpenFoodFactsConnector:
             country=country,
             aliases=aliases,
             barcodes=barcodes,
+            source_metadata={
+                'source_url': f"{self.settings.open_food_facts_base_url}/product/{barcode}" if barcode else None,
+                'countries_tags': product.get('countries_tags') or [],
+                'product_quantity': product.get('quantity'),
+            },
             raw_payload=product if store_payload else None,
         )
 

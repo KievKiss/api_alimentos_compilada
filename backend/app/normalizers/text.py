@@ -15,10 +15,75 @@ COMMON_REPLACEMENTS = {
     'prote?nas': 'protein',
 }
 
+BRAZILIAN_ALIAS_GROUPS = [
+    {'mandioca', 'aipim', 'macaxeira'},
+    {'mexerica', 'bergamota', 'tangerina'},
+    {'abobora cabotia', 'cabotia', 'caboti?', 'kabocha'},
+    {'carne moida', 'patinho moido'},
+    {'pao frances', 'pao de sal', 'cacetinho'},
+    {'abobora moranga', 'moranga'},
+    {'jerimum', 'abobora'},
+    {'aipim frito', 'mandioca frita', 'macaxeira frita'},
+    {'aipim cozido', 'mandioca cozida', 'macaxeira cozida'},
+    {'cuscuz nordestino', 'cuscuz de milho', 'cuscuz'},
+    {'queijo minas', 'queijo minas frescal'},
+    {'acai', 'a?a?'},
+]
+
+BRAZILIAN_COMMON_TOKENS = {
+    'arroz',
+    'feijao',
+    'feij?o',
+    'carioca',
+    'mandioca',
+    'aipim',
+    'macaxeira',
+    'cuscuz',
+    'farofa',
+    'requeijao',
+    'requeij?o',
+    'minas',
+    'acai',
+    'a?a?',
+    'cabotia',
+    'caboti?',
+    'mexerica',
+    'bergamota',
+    'tangerina',
+    'jerimum',
+    'cacetinho',
+}
+
+BRANDED_TOKENS = {
+    'protein',
+    'whey',
+    'cookie',
+    'cookies',
+    'snack',
+    'chips',
+    'chip',
+    'soda',
+    'cola',
+    'energy',
+    'drink',
+    'yogurt',
+    'iogurte',
+    'shake',
+    'supplement',
+    'suplemento',
+    'chocolate',
+    'biscuit',
+    'cereal',
+    'barra',
+    'biscoito',
+    'refrigerante',
+}
+
 
 def strip_accents(value: str) -> str:
     normalized = unicodedata.normalize('NFKD', value)
     return ''.join(ch for ch in normalized if not unicodedata.combining(ch))
+
 
 
 def normalize_text(value: str | None) -> str:
@@ -40,6 +105,19 @@ def normalize_text(value: str | None) -> str:
     return ' '.join(tokens).strip()
 
 
+
+def expand_regional_aliases(value: str | None) -> list[str]:
+    normalized = normalize_text(value)
+    if not normalized:
+        return []
+    aliases: set[str] = set()
+    for group in BRAZILIAN_ALIAS_GROUPS:
+        if normalized in {normalize_text(item) for item in group}:
+            aliases.update(group)
+    return sorted({alias for alias in aliases if normalize_text(alias) != normalized})
+
+
+
 def build_aliases(*values: str | None) -> list[str]:
     aliases: list[str] = []
     seen: set[str] = set()
@@ -49,4 +127,27 @@ def build_aliases(*values: str | None) -> list[str]:
         if cleaned and normalized and normalized not in seen:
             aliases.append(cleaned)
             seen.add(normalized)
+        for regional in expand_regional_aliases(cleaned):
+            regional_normalized = normalize_text(regional)
+            if regional_normalized and regional_normalized not in seen:
+                aliases.append(regional)
+                seen.add(regional_normalized)
     return aliases
+
+
+
+def looks_like_brazilian_query(value: str | None) -> bool:
+    normalized = normalize_text(value)
+    if not normalized:
+        return False
+    tokens = set(normalized.split())
+    return bool(tokens & {normalize_text(token) for token in BRAZILIAN_COMMON_TOKENS})
+
+
+
+def looks_like_branded_query(value: str | None) -> bool:
+    normalized = normalize_text(value)
+    if not normalized:
+        return False
+    tokens = set(normalized.split())
+    return bool(tokens & {normalize_text(token) for token in BRANDED_TOKENS})

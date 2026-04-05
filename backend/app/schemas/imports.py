@@ -19,6 +19,20 @@ class USDAImportRequest(BaseModel):
     page_number: int = 1
     page_size: int = Field(default=20, ge=1, le=100)
     data_type: list[str] | None = None
+    localized_name: str | None = Field(default=None, max_length=255)
+    alias_hints: list[str] = Field(default_factory=list)
+    store_payload: bool = True
+
+
+class TBCAImportRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=255)
+    page_size: int = Field(default=10, ge=1, le=25)
+    store_payload: bool = True
+
+
+class TACOImportRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=255)
+    page_size: int = Field(default=10, ge=1, le=25)
     store_payload: bool = True
 
 
@@ -48,9 +62,36 @@ class USDABatchImportRequest(BaseModel):
         return self
 
 
+class TBCABatchImportRequest(BaseModel):
+    queries: list[str] = Field(default_factory=list)
+    page_size: int = Field(default=10, ge=1, le=25)
+    store_payload: bool = True
+
+    @model_validator(mode='after')
+    def validate_entries(self):
+        if not self.queries:
+            raise ValueError('Provide at least one TBCA query.')
+        return self
+
+
+class TACOBatchImportRequest(BaseModel):
+    queries: list[str] = Field(default_factory=list)
+    page_size: int = Field(default=10, ge=1, le=25)
+    store_payload: bool = True
+
+    @model_validator(mode='after')
+    def validate_entries(self):
+        if not self.queries:
+            raise ValueError('Provide at least one TACO query.')
+        return self
+
+
 class SyncRequest(BaseModel):
+    brazilian_query: str | None = Field(default='arroz branco cozido', max_length=255)
     open_food_facts_query: str | None = Field(default='protein bar', max_length=255)
     usda_query: str | None = Field(default='apple', max_length=255)
+    tbca_page_size: int = Field(default=10, ge=1, le=25)
+    taco_page_size: int = Field(default=10, ge=1, le=25)
     off_page_size: int = Field(default=20, ge=1, le=100)
     usda_page_size: int = Field(default=20, ge=1, le=100)
 

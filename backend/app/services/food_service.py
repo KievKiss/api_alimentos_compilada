@@ -10,11 +10,14 @@ from backend.app.normalizers.barcode import validate_barcode
 from backend.app.normalizers.text import normalize_text
 from backend.app.repositories.food_repository import FoodRepository
 from backend.app.schemas.foods import FoodCreate, FoodFilters, FoodUpdate
-from backend.app.schemas.imports import USDAImportRequest
+from backend.app.schemas.imports import TACOImportRequest, TBCAImportRequest, USDAImportRequest
 from backend.app.schemas.ingestion import FoodIngestionPayload, IngestionBarcode
+from backend.app.services.food_classifier import classify_food_kind
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.import_service import ImportService
+from backend.app.services.search_language import resolve_search_localization
 from backend.app.services.source_router import SourceRouterService
+from backend.app.services.source_profiles import get_source_profile
 
 
 class FoodService:
@@ -29,21 +32,141 @@ class FoodService:
     def _meta(self, page: int, limit: int, total: int) -> dict[str, int]:
         return {'page': page, 'limit': limit, 'total': total, 'totalPages': ceil(total / limit) if total else 0}
 
+    def _apply_localized_match_guard(self, foods, total: int, localized) -> tuple[list[Food], int]:
+        if not localized.require_exact_local_match or total == 0:
+            return foods, total
+        anchored_matches = [
+            food
+            for food in foods
+            if food.normalized_name == localized.normalized_query
+            or food.normalized_name.startswith(f'{localized.normalized_query} ')
+            or any(
+                alias.normalized_alias == localized.normalized_query
+                or alias.normalized_alias.startswith(f'{localized.normalized_query} ')
+                for alias in food.aliases
+            )
+        ]
+        if anchored_matches:
+            return anchored_matches, len(anchored_matches)
+        return [], 0
+
+    def _search_local(
+        self,
+        query: str,
+        page: int,
+        limit: int,
+        localized,
+        *,
+        include_source_types: set[SourceType] | None = None,
+        exclude_source_types: set[SourceType] | None = None,
+    ) -> tuple[list[Food], int]:
+        foods, total = self.repository.search(
+            query,
+            page,
+            limit,
+            include_source_types=include_source_types,
+            exclude_source_types=exclude_source_types,
+        )
+        return self._apply_localized_match_guard(foods, total, localized)
+
     def list_foods(self, page: int, limit: int):
         foods, total = self.repository.list_foods(page, limit)
         return foods, self._meta(page, limit, total)
 
     def search(self, query: str, page: int, limit: int, *, allow_fallback: bool = False):
-        foods, total = self.repository.search(query, page, limit)
-        if total > 0 or not (allow_fallback or self.settings.allow_public_fallback):
-            return foods, self._meta(page, limit, total)
-        source = self.source_router.choose_for_search(query)
-        if source == SourceType.open_food_facts:
-            self.import_service.search_open_food_facts_and_persist(query, page=1, page_size=min(limit, 20))
-        else:
-            self.import_service.import_usda(USDAImportRequest(query=query, page_number=1, page_size=min(limit, 20)))
-        foods, total = self.repository.search(query, page, limit)
-        return foods, self._meta(page, limit, total)
+        localized = resolve_search_localization(query)
+
+        preferred_foods, preferred_total = self._search_local(
+            query,
+            page,
+            limit,
+            localized,
+            exclude_source_types={SourceType.usda},
+        )
+        if preferred_total > 0:
+            return preferred_foods, self._meta(page, limit, preferred_total)
+
+        local_usda_foods, local_usda_total = self._search_local(
+            query,
+            page,
+            limit,
+            localized,
+            include_source_types={SourceType.usda},
+        )
+
+        if not (allow_fallback or self.settings.allow_public_fallback):
+            return local_usda_foods, self._meta(page, limit, local_usda_total)
+
+        brazilian_query = localized.brazilian_query or query
+        should_try_usda = False
+
+        for source in self.source_router.choose_for_search(query):
+            if source == SourceType.usda:
+                should_try_usda = True
+                continue
+            try:
+                if source == SourceType.open_food_facts:
+                    self.import_service.search_open_food_facts_and_persist(query, page=1, page_size=min(limit, 20))
+                elif source == SourceType.tbca:
+                    self.import_service.import_tbca(TBCAImportRequest(query=brazilian_query, page_size=min(limit, 10)))
+                elif source == SourceType.taco:
+                    self.import_service.import_taco(TACOImportRequest(query=brazilian_query, page_size=min(limit, 10)))
+            except Exception:
+                continue
+
+            preferred_foods, preferred_total = self._search_local(
+                query,
+                page,
+                limit,
+                localized,
+                exclude_source_types={SourceType.usda},
+            )
+            if preferred_total > 0:
+                return preferred_foods, self._meta(page, limit, preferred_total)
+
+            local_usda_foods, local_usda_total = self._search_local(
+                query,
+                page,
+                limit,
+                localized,
+                include_source_types={SourceType.usda},
+            )
+
+        if local_usda_total > 0:
+            return local_usda_foods, self._meta(page, limit, local_usda_total)
+
+        if should_try_usda:
+            try:
+                self.import_service.import_usda(
+                    USDAImportRequest(
+                        query=localized.usda_query or query,
+                        page_number=1,
+                        page_size=min(limit, 20),
+                        data_type=list(localized.usda_data_types) or None,
+                        localized_name=localized.display_name if localized.usda_query else None,
+                        alias_hints=list(localized.alias_hints),
+                    )
+                )
+            except Exception:
+                pass
+
+            local_usda_foods, local_usda_total = self._search_local(
+                query,
+                page,
+                limit,
+                localized,
+                include_source_types={SourceType.usda},
+            )
+            if local_usda_total == 0 and localized.display_name:
+                local_usda_foods, local_usda_total = self._search_local(
+                    localized.display_name,
+                    page,
+                    limit,
+                    localized,
+                    include_source_types={SourceType.usda},
+                )
+
+        return local_usda_foods, self._meta(page, limit, local_usda_total)
 
     def autocomplete(self, query: str, limit: int):
         return self.repository.autocomplete(query, limit)
@@ -77,15 +200,22 @@ class FoodService:
 
     def create_manual_food(self, payload: FoodCreate) -> Food:
         manual_slug = normalize_text(payload.name).replace(' ', '-')
+        profile = get_source_profile(SourceType.manual)
+        food_kind = payload.food_kind or classify_food_kind(payload.name, is_branded=payload.is_branded, category_name=payload.category_name)
         ingestion = FoodIngestionPayload(
             external_id=f'manual-{manual_slug}',
             source_id=f'manual-{manual_slug}',
             source_type=SourceType.manual,
+            source_name=profile.source_name,
+            source_priority=profile.priority,
+            confidence_score=profile.confidence_score,
+            food_kind=food_kind,
             name=payload.name,
             brand_name=payload.brand_name,
             category_name=payload.category_name,
             subcategory=payload.subcategory,
             description=payload.description,
+            serving_description=payload.serving_description,
             serving_size=payload.serving_size,
             serving_unit=payload.serving_unit,
             calories=payload.calories,
@@ -107,6 +237,7 @@ class FoodService:
             country=payload.country,
             aliases=payload.aliases,
             barcodes=[IngestionBarcode(barcode=barcode, is_primary=index == 0) for index, barcode in enumerate(payload.barcodes)],
+            source_metadata={'mode': 'manual'},
             raw_payload={'mode': 'manual'},
         )
         food, _ = self.ingestion_service.upsert_food(ingestion)
@@ -118,7 +249,7 @@ class FoodService:
         if 'name' in values and values['name']:
             food.name = values['name']
             food.normalized_name = normalize_text(values['name'])
-        for field in ('subcategory', 'description', 'serving_size', 'serving_unit', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'sodium', 'saturated_fat', 'trans_fat', 'cholesterol', 'calcium', 'iron', 'potassium', 'is_generic', 'is_branded', 'language', 'country', 'active'):
+        for field in ('subcategory', 'description', 'serving_description', 'serving_size', 'serving_unit', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'sodium', 'saturated_fat', 'trans_fat', 'cholesterol', 'calcium', 'iron', 'potassium', 'is_generic', 'is_branded', 'food_kind', 'language', 'country', 'active'):
             if field in values:
                 setattr(food, field, values[field])
         if 'brand_name' in values:

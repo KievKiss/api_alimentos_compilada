@@ -1,6 +1,14 @@
 # Nutrition Food Backend
 
-Backend de nutricao com PostgreSQL como fonte principal de leitura, Open Food Facts como fonte principal de ingestao para produtos embalados e USDA como fonte complementar para alimentos genericos.
+Backend de nutricao com PostgreSQL como fonte principal de leitura, arquitetura local-first e estrategia Brasil-first para alimentos e preparacoes consumidos no Brasil.
+
+A API preserva as integracoes existentes com Open Food Facts e USDA, mas agora prioriza fontes brasileiras para busca generica:
+
+- banco local sempre primeiro
+- TBCA como principal fonte brasileira
+- TACO como fonte complementar brasileira
+- Open Food Facts para barcode, produtos industrializados e alimentos de marca
+- USDA como fallback internacional final
 
 ## Stack
 
@@ -10,30 +18,63 @@ Backend de nutricao com PostgreSQL como fonte principal de leitura, Open Food Fa
 - Alembic
 - PostgreSQL 16
 - Pytest
+- httpx
+- RapidFuzz
+- pypdf
 
 ## Estrutura
 
-- `backend/`: API, servicos, repositorios, conectores e schemas.
-- `database/`: migrations.
-- `scripts/`: setup, start, importacoes, retry e testes.
-- `docs/`: arquitetura e ingestao.
-- `tests/`: testes automatizados.
+- `backend/`: API, servicos, conectores, repositorios e schemas.
+- `database/`: migrations Alembic.
+- `scripts/`: setup, bootstrap, importacoes, retry, testes e startup.
+- `docs/`: arquitetura, ingestao e fluxo de decisao de fontes.
+- `tests/`: cobertura automatizada.
 
-## Arquitetura
+## Arquitetura de fontes
 
 Fluxo principal:
 
-1. o usuario consulta sempre o banco local
-2. a API busca em `foods`, `food_aliases` e `food_barcodes`
-3. se existir dado local, responde do PostgreSQL
-4. se nao existir e fallback estiver habilitado, escolhe a fonte externa apropriada
-5. normaliza, deduplica, persiste e so depois responde
+1. toda consulta le primeiro o PostgreSQL local
+2. se houver match local, a API responde sem chamar fonte externa
+3. se nao houver match e `allow_external_fallback=true`, a API escolhe as fontes pela estrategia de roteamento
+4. cada item externo e normalizado para um schema unificado
+5. a camada de ingestao deduplica, aplica merge por prioridade/confianca e persiste localmente
+6. a resposta final sempre volta a partir do modelo interno unificado
 
-Decisao de fonte:
+Prioridade de resolucao:
 
-- barcode: Open Food Facts
-- consulta com cara de produto embalado ou marca: Open Food Facts
-- consulta com cara de alimento generico: USDA
+- barcode: `OPEN_FOOD_FACTS`
+- busca com cara de marca ou industrializado: `OPEN_FOOD_FACTS`, depois fontes brasileiras e por fim `USDA`
+- busca generica com cara de alimento/preparacao brasileira: `TBCA`, `TACO`, `USDA`
+- busca generica sem sinal forte de marca: `TBCA`, `TACO`, `USDA`, com `OPEN_FOOD_FACTS` por ultimo
+
+Perfis de fonte atualmente configurados:
+
+- `MANUAL`: prioridade `120`, confianca `1.0000`
+- `TBCA`: prioridade `110`, confianca `0.9800`
+- `TACO`: prioridade `100`, confianca `0.9500`
+- `OPEN_FOOD_FACTS`: prioridade `80`, confianca `0.8200`
+- `USDA`: prioridade `60`, confianca `0.7400`
+
+Campos expostos no retorno da API:
+
+- `source_type`
+- `source_name`
+- `source_priority`
+- `confidence_score`
+- `food_kind`
+- `serving_description`
+- `sources[]` com rastreabilidade das origens persistidas
+
+## Cobertura brasileira
+
+Melhorias adicionadas para o contexto brasileiro:
+
+- aliases regionais, por exemplo `mandioca / aipim / macaxeira`
+- sinonimos como `mexerica / bergamota / tangerina`
+- variantes comuns como `pao frances / pao de sal / cacetinho`
+- classificacao basica entre `generic`, `culinary_preparation`, `industrialized` e `manual`
+- priorizacao de itens brasileiros comuns, como `arroz branco cozido`, `feijao carioca cozido`, `mandioca cozida`, `cuscuz`, `farofa`, `requeijao`, `queijo minas` e `acai`
 
 ## Modelagem
 
@@ -48,22 +89,28 @@ Tabelas principais:
 - `import_jobs`
 - `admin_users`
 
-Indices e extensoes:
+Campos novos introduzidos para rastreabilidade e merge:
 
-- `food_barcodes.barcode`
-- `foods.normalized_name`
-- `food_aliases.normalized_alias`
-- `pg_trgm` para similaridade textual
-- `unaccent` para busca com remocao de acentos
+- `foods.source_name`
+- `foods.source_priority`
+- `foods.confidence_score`
+- `foods.food_kind`
+- `foods.serving_description`
+- `food_sources.source_name`
+- `food_sources.source_priority`
+- `food_sources.confidence_score`
+- `food_sources.source_metadata`
 
-`import_jobs` tambem guarda `request_payload`, o que permite retry de jobs com falha.
+Migration relevante:
 
-## Como preparar do zero dentro do container
+- `database/migrations/versions/0003_brazilian_sources_metadata.py`
 
-Tudo abaixo deve ser executado no `linux-root`:
+## Setup do zero dentro do container
+
+Tudo abaixo deve ser executado dentro do `linux-root`:
 
 ```bash
-cd /root/project
+cd /root/api_alimentos_compilada
 bash scripts/setup.sh
 ```
 
@@ -80,14 +127,14 @@ Esse script:
 ## Como iniciar a API
 
 ```bash
-cd /root/project
+cd /root/api_alimentos_compilada
 bash scripts/start_api.sh
 ```
 
 Ou em uma vez:
 
 ```bash
-cd /root/project
+cd /root/api_alimentos_compilada
 bash scripts/start_project.sh
 ```
 
@@ -107,13 +154,13 @@ API e docs:
 ### Publicos
 
 - `GET /foods`
-- `GET /foods/search?q=banana`
+- `GET /foods/search?q=mandioca&allow_external_fallback=true`
 - `GET /foods/search?q=apple&allow_external_fallback=true`
-- `GET /foods/autocomplete?q=ban`
-- `GET /foods/{id}`
+- `GET /foods/autocomplete?q=feij`
 - `GET /foods/barcode/{code}`
 - `GET /foods/filter`
 - `GET /foods/source/{sourceType}/{externalId}`
+- `GET /foods/{id}`
 
 ### Admin e importacao
 
@@ -126,6 +173,10 @@ API e docs:
 - `POST /admin/foods/{id}/aliases`
 - `POST /admin/import/open-food-facts`
 - `POST /admin/import/open-food-facts/batch`
+- `POST /admin/import/tbca`
+- `POST /admin/import/tbca/batch`
+- `POST /admin/import/taco`
+- `POST /admin/import/taco/batch`
 - `POST /admin/import/usda`
 - `POST /admin/import/usda/batch`
 - `POST /admin/import/sync`
@@ -135,9 +186,11 @@ API e docs:
 - `GET /admin/import/jobs/{id}`
 - `POST /admin/fetch/open-food-facts/barcode/{code}`
 - `POST /admin/fetch/open-food-facts/search`
+- `POST /admin/fetch/tbca/search`
+- `POST /admin/fetch/taco/search`
 - `POST /admin/fetch/usda/search`
 
-## Exemplos de uso com curl
+## Exemplos de uso
 
 ### 1. Login admin
 
@@ -147,59 +200,137 @@ curl -X POST http://localhost:8000/auth/login \
   -d '{"username":"admin","password":"admin123"}'
 ```
 
-### 2. Criar alimento manual
+### 2. Buscar alimento brasileiro com fallback Brasil-first
 
 ```bash
-curl -X POST http://localhost:8000/admin/foods \
+curl 'http://localhost:8000/foods/search?q=mandioca%20cozida&allow_external_fallback=true'
+```
+
+Resposta esperada, resumo:
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "name": "Mandioca cozida",
+      "source_type": "tbca",
+      "source_name": "TBCA",
+      "source_priority": 110,
+      "confidence_score": 0.98,
+      "food_kind": "culinary_preparation"
+    }
+  ]
+}
+```
+
+### 3. Buscar item brasileiro complementar pela TACO
+
+```bash
+curl 'http://localhost:8000/foods/search?q=feijao%20carioca%20cozido&allow_external_fallback=true'
+```
+
+Resposta esperada, resumo:
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "name": "Feijao carioca cozido",
+      "source_type": "taco",
+      "source_name": "TACO",
+      "source_priority": 100,
+      "confidence_score": 0.95
+    }
+  ]
+}
+```
+
+### 4. Buscar barcode de industrializado
+
+```bash
+curl 'http://localhost:8000/foods/barcode/7892840817916?allow_external_fallback=true'
+```
+
+Resposta esperada, resumo:
+
+```json
+{
+  "success": true,
+  "data": {
+    "name": "Doritos Original 210 g",
+    "source_type": "open_food_facts",
+    "source_name": "OPEN_FOOD_FACTS",
+    "food_kind": "industrialized"
+  }
+}
+```
+
+### 5. Fallback internacional para item nao brasileiro
+
+```bash
+curl 'http://localhost:8000/foods/search?q=apple&allow_external_fallback=true'
+```
+
+Resposta esperada, resumo:
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "name": "Apple",
+      "source_type": "usda",
+      "source_name": "USDA",
+      "source_priority": 60
+    }
+  ]
+}
+```
+
+### 6. Importar TBCA por busca
+
+```bash
+curl -X POST http://localhost:8000/admin/import/tbca \
   -H 'Authorization: Bearer TOKEN' \
   -H 'Content-Type: application/json' \
-  -d '{
-    "name": "Banana",
-    "category_name": "Fruits",
-    "calories": 89,
-    "protein": 1.1,
-    "carbs": 22.8,
-    "fat": 0.3,
-    "is_generic": true,
-    "is_branded": false
-  }'
+  -d '{"query":"arroz branco cozido","page_size":5}'
 ```
 
-### 3. Buscar barcode local com fallback externo
+### 7. Importar TACO por busca
 
 ```bash
-curl "http://localhost:8000/foods/barcode/3017620422003?allow_external_fallback=true"
+curl -X POST http://localhost:8000/admin/import/taco \
+  -H 'Authorization: Bearer TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"feijao carioca cozido","page_size":5}'
 ```
 
-### 4. Buscar alimento por nome com fallback controlado
-
-```bash
-curl "http://localhost:8000/foods/search?q=apple&allow_external_fallback=true"
-```
-
-### 5. Importar Open Food Facts por busca
+### 8. Importar Open Food Facts por barcode
 
 ```bash
 curl -X POST http://localhost:8000/admin/import/open-food-facts \
   -H 'Authorization: Bearer TOKEN' \
   -H 'Content-Type: application/json' \
-  -d '{"query":"protein bar","page":1,"page_size":10}'
+  -d '{"barcode":"7892840817916"}'
 ```
 
-### 6. Importar USDA por busca
+### 9. Rodar sync combinado
 
 ```bash
-curl -X POST http://localhost:8000/admin/import/usda \
+curl -X POST http://localhost:8000/admin/import/sync \
   -H 'Authorization: Bearer TOKEN' \
   -H 'Content-Type: application/json' \
-  -d '{"query":"apple","page_number":1,"page_size":10}'
-```
-
-### 7. Retry de um job com falha
-
-```bash
-curl -X POST http://localhost:8000/admin/import/jobs/12/retry \
-  -H 'Authorization: Bearer TOKEN'
+  -d '{
+    "brazilian_query":"arroz branco cozido",
+    "open_food_facts_query":"protein bar",
+    "usda_query":"apple",
+    "tbca_page_size":5,
+    "taco_page_size":5,
+    "off_page_size":10,
+    "usda_page_size":10
+  }'
 ```
 
 ## Scripts utilitarios
@@ -207,89 +338,60 @@ curl -X POST http://localhost:8000/admin/import/jobs/12/retry \
 - `bash scripts/migrate.sh`
 - `bash scripts/seed.sh`
 - `bash scripts/import_open_food_facts.sh "protein bar" 20`
-- `bash scripts/import_open_food_facts.sh --barcode 3017620422003`
-- `bash scripts/import_open_food_facts.sh --file /root/project/docs/off_queries.txt query 20`
+- `bash scripts/import_open_food_facts.sh --barcode 7892840817916`
+- `bash scripts/import_tbca.sh "mandioca cozida" 10`
+- `bash scripts/import_taco.sh "feijao carioca cozido" 10`
 - `bash scripts/import_usda.sh "apple" 20`
-- `bash scripts/import_usda.sh --file /root/project/docs/usda_queries.txt 20`
-- `bash scripts/sync.sh "protein bar" "apple" 20 20`
+- `bash scripts/sync.sh "arroz branco cozido" "protein bar" "apple" 5 5 10 10`
 - `bash scripts/retry_import_job.sh 12`
 - `bash scripts/reprocess_failed_jobs.sh 20`
 - `bash scripts/run_tests.sh`
 
-## Como funciona a ingestao do Open Food Facts
+## Testes automatizados
 
-- produtos e barcodes sao buscados diretamente na API do OFF
-- o conector transforma a resposta externa em `FoodIngestionPayload`
-- nomes, aliases, unidades e barcode sao normalizados
-- o item e persistido com `food_sources` e payload bruto opcional
-- proximas consultas passam a sair do banco local
+Cobertura adicionada para:
 
-## Como funciona a ingestao do USDA
+- busca de alimento brasileiro
+- prioridade de fonte brasileira sobre fonte internacional
+- fallback para USDA quando TBCA/TACO nao retornam resultado
+- barcode via Open Food Facts
+- deduplicacao entre fontes
+- aliases brasileiros e regionalismos
+- retry de import jobs
 
-- consultas usam `foods/search` com `USDA_API_KEY`
-- o conector mapeia nutrient numbers para calorias, macros e micros
-- itens genericos sao diferenciados de branded conforme `dataType`
-- quando importado, o dado fica persistido localmente e passa a servir como cache permanente
+## Limites tecnicos e legais documentados
 
-## Como funciona a deduplicacao
+### TBCA
 
-Ordem atual:
+- o conector usa a busca publica e as paginas de detalhe do site oficial da TBCA
+- o uso precisa respeitar os termos e a atribuicao da fonte
+- o proprio metadata persistido registra observacao de licenca para auditoria
 
-1. `source_type + external_id`
-2. barcode exato
-3. nome normalizado + marca + porcao + categoria
+### TACO
 
-Isso evita duplicatas desnecessarias sem impedir aliases e multiplos barcodes quando fizer sentido.
+- o conector atual parseia o PDF oficial publicado pela UNICAMP
+- a cobertura e boa para alimentos tradicionais, mas depende da estrutura textual extraida do PDF
+- a reproducao deve sempre citar a fonte oficial
 
-## Como funciona a busca local
+### IBGE/POF
 
-- remocao de acentos
-- normalizacao basica de singular e plural
-- busca por nome e sinonimos com `LIKE` + `similarity()`
-- autocomplete por prefixo
-- barcode com indice dedicado
+- nao foi incorporado nesta fase
+- motivo: nao foi adicionada uma fonte estruturada estavel o suficiente para connector automatico com o mesmo nivel de confiabilidade de TBCA/TACO
+- a arquitetura ficou pronta para receber um novo `SourceType` no futuro sem quebrar os contratos atuais
 
-## Como funciona o fallback externo
+## Documentacao complementar
 
-- por padrao, a leitura continua local
-- fallback publico pode ser ligado por query param ou config
-- barcode usa Open Food Facts
-- busca textual escolhe Open Food Facts ou USDA via heuristica simples de fonte
-- quando encontra externamente, persiste antes de responder
+- `docs/architecture.md`
+- `docs/ingestion.md`
+- `docs/source-resolution.md`
 
-## Ingestao inicial e sincronizacao incremental
+## Validacao local
 
-Para iniciar uma base coerente:
+Fluxo de validacao recomendado dentro do container:
 
 ```bash
-bash scripts/import_open_food_facts.sh "protein bar" 50
-bash scripts/import_usda.sh "apple" 50
-bash scripts/sync.sh "greek yogurt" "rice" 50 50
+cd /root/api_alimentos_compilada
+bash scripts/setup.sh
+bash scripts/run_tests.sh
+bash scripts/start_api.sh
 ```
-
-Para crescer em lote usando listas de termos:
-
-```bash
-bash scripts/import_open_food_facts.sh --file /root/project/docs/off_queries.txt query 20
-bash scripts/import_usda.sh --file /root/project/docs/usda_queries.txt 20
-```
-
-## Como evoluir para milhoes de registros
-
-- mover importacao pesada para workers assincros
-- particionar jobs por fonte e faixa de dados
-- usar replicas de leitura quando necessario
-- criar indices adicionais por categoria, marca e filtros frequentes
-- separar enriquecimento bruto de payload quente
-- adicionar fila e scheduler para sync incremental continuo
-
-## Como adicionar novas fontes
-
-1. criar um novo conector em `backend/app/connectors`
-2. mapear a resposta para `FoodIngestionPayload`
-3. reutilizar `IngestionService` para normalizacao, deduplicacao e persistencia
-4. expor o fluxo em endpoint admin e/ou CLI
-
-## Docker e compose
-
-O projeto inclui `Dockerfile` e `docker-compose.yml` para empacotamento futuro, mas toda a entrega principal foi mantida dentro do Ubuntu isolado em `/root/project`, como solicitado.

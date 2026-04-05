@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
-from backend.app.models import SourceType
+from backend.app.models import FoodKind, SourceType
 
 
 class IngestionBarcode(BaseModel):
@@ -20,11 +20,16 @@ class FoodIngestionPayload(BaseModel):
     external_id: str
     source_id: str | None = None
     source_type: SourceType
+    source_name: str | None = None
+    source_priority: int | None = None
+    confidence_score: Decimal | None = None
+    food_kind: FoodKind = FoodKind.generic
     name: str
     brand_name: str | None = None
     category_name: str | None = None
     subcategory: str | None = None
     description: str | None = None
+    serving_description: str | None = None
     serving_size: Decimal | None = None
     serving_unit: str | None = None
     calories: Decimal | None = None
@@ -46,4 +51,5 @@ class FoodIngestionPayload(BaseModel):
     country: str | None = None
     aliases: list[str] = Field(default_factory=list)
     barcodes: list[IngestionBarcode] = Field(default_factory=list)
+    source_metadata: dict | None = None
     raw_payload: dict | None = None
